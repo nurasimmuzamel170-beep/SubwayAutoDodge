@@ -1,0 +1,234 @@
+
+name: Build SubwayAutoDodge APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/java/com/example/subwayautododge
+          mkdir -p app/src/main/res/xml
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "SubwayAutoDodge"
+          include(":app")
+          EOF
+
+          echo 'plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }' > build.gradle.kts
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.subwayautododge"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.example.subwayautododge"
+                  minSdk = 24
+                  targetSdk = 28
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:label="Subway Auto Dodge">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".GameControlService"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService"/>
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/xml/accessibility_service_config.xml <<'EOF'
+          <accessibility-service
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeAllMask"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canPerformGestures="true"
+              android:description="@string/service_description"
+              android:notificationTimeout="100"/>
+          EOF
+
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="service_description">Allows manual swipe gestures when enabled by the user.</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/java/com/example/subwayautododge/GameControlService.kt <<'EOF'
+          package com.example.subwayautododge
+
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.graphics.Path
+          import android.view.accessibility.AccessibilityEvent
+
+          enum class Swipe { LEFT, RIGHT, UP, DOWN }
+
+          class GameControlService : AccessibilityService() {
+              override fun onServiceConnected() {
+                  instance = this
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+              override fun onInterrupt() {}
+
+              override fun onDestroy() {
+                  instance = null
+                  super.onDestroy()
+              }
+
+              private fun swipe(direction: Swipe) {
+                  val w = resources.displayMetrics.widthPixels.toFloat()
+                  val h = resources.displayMetrics.heightPixels.toFloat()
+                  val x = w / 2
+                  val y = h * 0.72f
+                  val path = Path().apply {
+                      moveTo(x, y)
+                      when (direction) {
+                          Swipe.LEFT -> lineTo(x - w * 0.28f, y)
+                          Swipe.RIGHT -> lineTo(x + w * 0.28f, y)
+                          Swipe.UP -> lineTo(x, y - h * 0.25f)
+                          Swipe.DOWN -> lineTo(x, y + h * 0.20f)
+                      }
+                  }
+                  val gesture = GestureDescription.Builder()
+                      .addStroke(GestureDescription.StrokeDescription(path, 0, 180))
+                      .build()
+                  dispatchGesture(gesture, null, null)
+              }
+
+              companion object {
+                  private var instance: GameControlService? = null
+                  fun performSwipe(direction: Swipe) {
+                      instance?.swipe(direction)
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/subwayautododge/MainActivity.kt <<'EOF'
+          package com.example.subwayautododge
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.content.Intent
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setPadding(24, 24, 24, 24)
+                  }
+
+                  layout.addView(TextView(this).apply {
+                      text = "SUBWAY AUTO DODGE"
+                      textSize = 25f
+                  })
+
+                  fun addButton(label: String, action: () -> Unit) {
+                      layout.addView(Button(this).apply {
+                          text = label
+                          setOnClickListener { action() }
+                      })
+                  }
+
+                  addButton("Enable Accessibility") {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }
+
+                  addButton("Swipe LEFT") {
+                      GameControlService.performSwipe(Swipe.LEFT)
+                  }
+                  addButton("Swipe RIGHT") {
+                      GameControlService.performSwipe(Swipe.RIGHT)
+                  }
+                  addButton("Swipe UP") {
+                      GameControlService.performSwipe(Swipe.UP)
+                  }
+                  addButton("Swipe DOWN") {
+                      GameControlService.performSwipe(Swipe.DOWN)
+                  }
+
+                  setContentView(layout)
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SubwayAutoDodge-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
